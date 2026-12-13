@@ -1,6 +1,6 @@
 <script setup lang="ts">
-import { onMounted, onUnmounted } from 'vue'
-import { useRouter } from 'vue-router'
+import { onMounted, onUnmounted, watch } from 'vue'
+import { useRoute, useRouter } from 'vue-router'
 import AppShell from './components/AppShell.vue'
 import ToastStack from './components/ToastStack.vue'
 import CommandPalette from './components/CommandPalette.vue'
@@ -11,7 +11,22 @@ import ShortcutsModal from './components/ShortcutsModal.vue'
 import { refresh, setRange, toast, ui } from './stores/ui'
 
 const router = useRouter()
+const route = useRoute()
 let lastG = 0
+let autoTimer = 0
+
+function syncAutoRefresh(sec: number) {
+  window.clearInterval(autoTimer)
+  autoTimer = 0
+  if (sec > 0) {
+    autoTimer = window.setInterval(() => {
+      if (document.hidden || ui.loadingCount > 0 || route.path === '/realtime') return
+      refresh()
+    }, sec * 1000)
+  }
+}
+
+watch(() => ui.settings.autoRefresh, syncAutoRefresh, { immediate: true })
 
 function isTyping(e: KeyboardEvent) {
   const el = e.target as HTMLElement | null
@@ -69,7 +84,10 @@ function onKeydown(e: KeyboardEvent) {
 }
 
 onMounted(() => window.addEventListener('keydown', onKeydown))
-onUnmounted(() => window.removeEventListener('keydown', onKeydown))
+onUnmounted(() => {
+  window.clearInterval(autoTimer)
+  window.removeEventListener('keydown', onKeydown)
+})
 </script>
 
 <template>

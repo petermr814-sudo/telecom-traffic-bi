@@ -35,7 +35,10 @@ onMounted(() => {
 
 watch(
   () => ui.tick,
-  () => loadAlerts(true)
+  (t) => {
+    if (ui.settings.autoRefresh > 0 && ui.settings.autoRefresh <= 5 && t % 10 !== 0) return
+    loadAlerts(true)
+  }
 )
 
 onUnmounted(() => {

@@ -5,6 +5,7 @@ import BaseChart from '@/components/BaseChart.vue'
 import Icon from '@/components/Icon.vue'
 import TickMeter from '@/components/TickMeter.vue'
 import { fmtBytes, fmtRate } from '@/lib/format'
+import { api } from '@/api/client'
 import { toast, ui } from '@/stores/ui'
 
 interface Msg {
@@ -47,6 +48,9 @@ const ACTIONS = ['视频', '游戏', '支付', '网页', '下载', '直播']
 const CELLS = ['杭州西湖5G宏站', '深圳南山5G室分', '成都高新5G宏站', '北京朝阳4G宏站', '上海浦东5G宏站', '武汉光谷5G室分']
 let msgId = 0
 let timer: number | null = null
+let sse: EventSource | null = null
+const sseConnected = ref(false)
+const rebalanceNote = ref('3 个消费者各持 1 个分区')
 
 const capacity = 15
 
@@ -98,6 +102,66 @@ function tick() {
   pushMsg()
 }
 
+function stopSse() {
+  if (sse) {
+    sse.close()
+    sse = null
+  }
+  sseConnected.value = false
+}
+
+function startSse() {
+  stopSse()
+  stopTimer()
+  const streamUrl = `${api.apiBase}/api/v1/realtime/stream`
+  const es = new EventSource(streamUrl)
+  sse = es
+  es.onopen = () => {
+    sseConnected.value = true
+  }
+  es.onmessage = (ev) => {
+    if (!playing.value) return
+    try {
+      const d = JSON.parse(ev.data)
+      clock.value = now()
+      const gbpsVal = Number(((d.rateBps ?? 11e9) / 1e9).toFixed(2))
+      points.value = [...points.value.slice(1), { t: clock.value, v: gbpsVal }]
+      latest.value = gbpsVal
+      msgRate.value = Number(((d.msgPerSec ?? 124000) / 10000).toFixed(1))
+      lag.value = Number(d.totalLag ?? 0)
+      if (Array.isArray(d.consumers) && d.consumers.length) {
+        consumers.value = d.consumers.map((c: any) => ({ id: c.id, host: c.host }))
+      }
+      if (Array.isArray(d.partitions) && d.partitions.length) {
+        partitions.value = d.partitions.map((p: any) => ({
+          id: p.id,
+          owner: p.owner,
+          rate: Number(p.rateMbps ?? p.rate ?? 40),
+          lag: Number(p.lag ?? 0)
+        }))
+      }
+      if (d.rebalanceNote) rebalanceNote.value = d.rebalanceNote
+      if (d.message) {
+        msgs.value.unshift({
+          id: ++msgId,
+          time: d.message.time || clock.value,
+          cell: d.message.cell,
+          action: d.message.action,
+          bytes: Number(d.message.bytes),
+          partition: Number(d.message.partition)
+        })
+        if (msgs.value.length > 8) msgs.value.pop()
+      }
+    } catch {
+      /* ignore malformed frame */
+    }
+  }
+  es.onerror = () => {
+    sseConnected.value = false
+    if (!timer && playing.value) startTimer()
+  }
+}
+
 function startTimer() {
   stopTimer()
   timer = window.setInterval(tick, 2000 / speed.value)
@@ -111,8 +175,9 @@ function stopTimer() {
 function togglePlay() {
   playing.value = !playing.value
   if (playing.value) {
-    startTimer()
-    toast('info', '实时流已恢复', `每 ${intervalSec.value} 秒推送一批聚合指标`)
+    if (api.mode === 'api' && !sse) startSse()
+    else if (api.mode !== 'api') startTimer()
+    toast('info', '实时流已恢复', api.mode === 'api' ? '已恢复接收 Kafka SSE 实时消费流' : `每 ${intervalSec.value} 秒推送一批聚合指标`)
   } else {
     stopTimer()
     toast('info', '实时流已暂停', '图表保持最后一帧')
@@ -121,7 +186,7 @@ function togglePlay() {
 
 function setSpeed(s: number) {
   speed.value = s
-  if (playing.value) startTimer()
+  if (playing.value && api.mode !== 'api') startTimer()
 }
 
 function clearFeed() {
@@ -129,16 +194,32 @@ function clearFeed() {
   toast('info', '消息流已清空', '新消息会继续追加')
 }
 
-function simulateScale() {
+async function simulateScale() {
+  if (api.mode === 'api') {
+    const action = consumers.value.length === 3 ? 'down' : 'up'
+    try {
+      await api.scaleRealtime(action)
+      if (action === 'down') {
+        toast('warn', '已下线真实消费者 worker-3', 'Kafka GroupCoordinator 正在执行真实消费组 Rebalance')
+      } else {
+        toast('success', '已恢复真实消费者 worker-3', '正在重新加入 telescope-cg 消费组并平衡分区')
+      }
+      return
+    } catch {
+      /* fallback to local update if endpoint unavailable */
+    }
+  }
   if (consumers.value.length === 3) {
     consumers.value = consumers.value.filter((c) => c.id !== 'worker-3')
     partitions.value = partitions.value.map((p) =>
       p.id === 2 ? { ...p, owner: 'worker-1', lag: p.lag + 12 } : p
     )
+    rebalanceNote.value = 'worker-3 退出，worker-1 接管分区 2'
     toast('warn', 'worker-3 已退出', '分区 2 重新分配给 worker-1，消费组完成再均衡')
   } else {
     consumers.value = [...consumers.value, { id: 'worker-3', host: 'hadoop1003' }]
     partitions.value = partitions.value.map((p) => (p.id === 2 ? { ...p, owner: 'worker-3' } : p))
+    rebalanceNote.value = '3 个消费者各持 1 个分区'
     toast('success', 'worker-3 已恢复', '分区 2 已归还，三个消费者各持一个分区')
   }
 }
@@ -246,12 +327,14 @@ const alerts = [
 
 onMounted(() => {
   seed()
-  startTimer()
+  if (api.mode === 'api') startSse()
+  else startTimer()
   clock.value = now()
   document.addEventListener('fullscreenchange', onFsChange)
 })
 
 onUnmounted(() => {
+  stopSse()
   stopTimer()
   document.removeEventListener('fullscreenchange', onFsChange)
 })
@@ -384,7 +467,7 @@ const totalMsg = computed(() => msgRate.value.toFixed(1))
         <p class="chart-note">每刻度为当前总消息速率的 4% · 末刻度按比例显示</p>
         <div class="rebalance">
           <Icon name="layers" :size="13" />
-          最近一次再均衡：{{ consumers.length === 3 ? '3 个消费者各持 1 个分区' : 'worker-3 退出，worker-1 接管分区 2' }}
+          最近一次再均衡：{{ rebalanceNote }}
         </div>
       </Panel>
     </div>

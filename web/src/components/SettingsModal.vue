@@ -1,5 +1,6 @@
 <script setup lang="ts">
 import { computed, ref, watch } from 'vue'
+import dayjs from 'dayjs'
 import Modal from './Modal.vue'
 import Icon from './Icon.vue'
 import NumberInput from './NumberInput.vue'
@@ -25,9 +26,10 @@ watch(
 
 const autoOptions = [
   { value: 0, label: '关闭' },
+  { value: 1, label: '1 秒' },
+  { value: 5, label: '5 秒' },
   { value: 30, label: '30 秒' },
-  { value: 60, label: '1 分钟' },
-  { value: 300, label: '5 分钟' }
+  { value: 60, label: '1 分钟' }
 ]
 
 function save() {
@@ -36,10 +38,12 @@ function save() {
   ui.settingsOpen = false
 }
 
+const dataWindow = `${dayjs().subtract(29, 'day').format('YYYY-MM-DD')} 至 ${dayjs().format('YYYY-MM-DD')}`
+
 function reset() {
   warn.value = 70
   congest.value = 85
-  auto.value = 0
+  auto.value = dataMode === 'api' ? 1 : 0
 }
 </script>
 
@@ -111,7 +115,7 @@ function reset() {
       <div class="about-row"><span>前端版本</span><strong>1.0.0</strong></div>
       <div class="about-row"><span>接口契约</span><strong>v1 · /api/v1</strong></div>
       <div class="about-row"><span>数据口径</span><strong>全国 31 省 · 420 个重点小区</strong></div>
-      <div class="about-row"><span>演示数据</span><strong>2026-10-10 至 2026-11-08</strong></div>
+      <div class="about-row"><span>数据窗口</span><strong>{{ dataWindow }}</strong></div>
     </div>
 
     <template #footer>

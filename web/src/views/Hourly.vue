@@ -43,7 +43,7 @@ const heatPick = ref<{ day: number; hour: number } | null>(null)
 const heat = useAsync(() => api.heatmap(ui.region), () => [ui.region, ui.tick])
 const meta = useAsync(() => api.meta())
 const hours = Array.from({ length: 24 }, (_, index) => hourLabel(index))
-const dates = computed(() => Array.from({ length: 7 }, (_, index) => dayjs(meta.data.value?.dateEnd ?? '2026-11-08').subtract(6 - index, 'day')))
+const dates = computed(() => Array.from({ length: 7 }, (_, index) => dayjs(meta.data.value?.dateEnd ?? dayjs().format('YYYY-MM-DD')).subtract(6 - index, 'day')))
 const dayLabels = computed(() => dates.value.map(date => date.format('MM-DD')))
 const weekdayLabels = ['周日', '周一', '周二', '周三', '周四', '周五', '周六']
 const daily = computed(() => dates.value.map((date, index) => {

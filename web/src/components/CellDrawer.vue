@@ -1,5 +1,6 @@
 <script setup lang="ts">
 import { computed } from 'vue'
+import dayjs from 'dayjs'
 import type { EChartsOption } from 'echarts'
 import Modal from './Modal.vue'
 import Icon from './Icon.vue'
@@ -12,7 +13,7 @@ import { toast, ui } from '@/stores/ui'
 const open = computed(() => Boolean(ui.cellDetail))
 const cell = computed(() => ui.cellDetail)
 
-const days = ['11-02', '11-03', '11-04', '11-05', '11-06', '11-07', '11-08']
+const days = Array.from({ length: 7 }, (_, i) => dayjs().subtract(6 - i, 'day').format('MM-DD'))
 
 const trendOption = computed<EChartsOption>(() => ({
   animationDuration: 500,

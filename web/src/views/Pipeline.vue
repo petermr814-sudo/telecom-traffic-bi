@@ -48,6 +48,37 @@ function runJob(j: Job) {
   if (running.value.includes(j.id)) return
   j.status = '运行中'
   running.value.push(j.id)
+  if (api.mode === 'api') {
+    toast('info', `已提交 ${j.name}`, '正在向真实 Hadoop YARN 集群提交 MapReduce 作业')
+    api.runJob(j.id).then(() => {
+      const poll = window.setInterval(async () => {
+        try {
+          const list = await api.jobs()
+          const latest = list.find((x) => x.id === j.id)
+          if (latest && latest.status !== '运行中') {
+            window.clearInterval(poll)
+            j.status = latest.status
+            j.duration = latest.duration
+            running.value = running.value.filter((x) => x !== j.id)
+            ui.tick += 1
+            if (latest.status === '成功') {
+              toast('success', `${j.name} 执行成功`, `YARN MapReduce 完成（耗时 ${latest.duration}），结果已写入 HDFS`)
+            } else {
+              toast('error', `${j.name} 执行失败`, '请查看 YARN 作业日志')
+            }
+          }
+        } catch {
+          window.clearInterval(poll)
+          running.value = running.value.filter((x) => x !== j.id)
+        }
+      }, 3000)
+    }).catch((err: Error) => {
+      running.value = running.value.filter((x) => x !== j.id)
+      j.status = '失败'
+      toast('error', `提交 ${j.name} 失败`, err.message)
+    })
+    return
+  }
   toast('info', `已提交 ${j.name}`, '作业已进入 YARN 调度队列')
   window.setTimeout(() => {
     j.status = '成功'
@@ -239,10 +270,10 @@ onUnmounted(() => window.removeEventListener('telco:export', exportCsv))
       </div>
       <div class="log">
         <div class="log-head">运行日志（尾部）</div>
-        <pre>2026-11-08 21:00:12 INFO  [main] {{ selected.name }} start
-2026-11-08 21:00:13 INFO  [main] input rows = {{ fmtInt(selected.rows) }}
-2026-11-08 21:00:14 INFO  [main] output = {{ selected.output }}
-2026-11-08 21:00:15 INFO  [main] job {{ selected.status === '成功' ? 'succeeded' : selected.status === '失败' ? 'failed: NoRouteToHost' : 'running' }}</pre>
+        <pre>{{ selected.startTime }}:12 INFO  [main] {{ selected.name }} start
+{{ selected.startTime }}:13 INFO  [main] input rows = {{ fmtInt(selected.rows) }}
+{{ selected.startTime }}:14 INFO  [main] output = {{ selected.output }}
+{{ selected.startTime }}:15 INFO  [main] job {{ selected.status === '成功' ? 'succeeded' : selected.status === '失败' ? 'failed: NoRouteToHost' : 'running' }}</pre>
       </div>
     </template>
     <template #footer>

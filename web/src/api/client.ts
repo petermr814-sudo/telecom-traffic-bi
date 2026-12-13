@@ -32,8 +32,27 @@ async function request<T>(path: string, params: Record<string, string | number |
   return json as T
 }
 
+async function post<T>(path: string, body?: unknown): Promise<T | null> {
+  if (MODE !== 'api') return null
+  const url = `${BASE}${path}`
+  const res = await fetch(url, {
+    method: 'POST',
+    headers: { Accept: 'application/json', 'Content-Type': 'application/json' },
+    body: body !== undefined ? JSON.stringify(body) : undefined
+  })
+  if (!res.ok) throw new Error(`接口 ${path} 返回 ${res.status}`)
+  const json = (await res.json()) as Envelope<T> | T
+  if (json && typeof json === 'object' && 'data' in json) {
+    const env = json as Envelope<T>
+    if (env.code !== undefined && env.code !== 0) throw new Error(env.message || `接口 ${path} 业务错误`)
+    return env.data as T
+  }
+  return json as T
+}
+
 export const api = {
   mode: MODE,
+  apiBase: BASE,
   meta: () => request<Meta>('/api/v1/meta', {}, () => mock.meta()),
   overview: (range: RangeKey, region: RegionKey, warn = 70, congest = 85) =>
     request<Overview>('/api/v1/overview', { range, region, warn, congest }, () => mock.overview(range, region, warn, congest)),
@@ -46,6 +65,11 @@ export const api = {
   cells: (range: RangeKey, region: RegionKey, warn = 70, congest = 85) =>
     request<CellsData>('/api/v1/cells', { range, region, warn, congest }, () => mock.cells(range, region, warn, congest)),
   alerts: () => request<Alert[]>('/api/v1/alerts', {}, () => mock.alerts()),
+  ackAlert: (id: string) => post<Alert>(`/api/v1/alerts/${encodeURIComponent(id)}/ack`),
+  ackAllAlerts: () => post<{ updated: number }>('/api/v1/alerts/ack-all'),
   jobs: () => request<Job[]>('/api/v1/jobs', {}, () => mock.jobs()),
-  pipeline: () => request<Pipeline>('/api/v1/pipeline', {}, () => mock.pipeline())
+  runJob: (id: string) => post<Job>(`/api/v1/jobs/${encodeURIComponent(id)}/run`),
+  pipeline: () => request<Pipeline>('/api/v1/pipeline', {}, () => mock.pipeline()),
+  scaleRealtime: (action: 'down' | 'up' | 'toggle' = 'toggle') =>
+    post<{ activeWorkers: string[]; action: string }>('/api/v1/realtime/scale', { action })
 }

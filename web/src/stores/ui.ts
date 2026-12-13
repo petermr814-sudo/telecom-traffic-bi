@@ -14,17 +14,19 @@ interface Settings {
   autoRefresh: number
 }
 
+const DEFAULT_AUTO_REFRESH = ((import.meta.env.VITE_DATA_MODE as string) || 'mock') === 'api' ? 1 : 0
+
 function readSettings(): Settings {
   try {
     const raw = localStorage.getItem('telco.settings')
     if (raw) {
       const s = JSON.parse(raw)
-      return { warn: s.warn ?? 70, congest: s.congest ?? 85, autoRefresh: s.autoRefresh ?? 0 }
+      return { warn: s.warn ?? 70, congest: s.congest ?? 85, autoRefresh: s.autoRefresh ?? DEFAULT_AUTO_REFRESH }
     }
   } catch {
     /* ignore */
   }
-  return { warn: 70, congest: 85, autoRefresh: 0 }
+  return { warn: 70, congest: 85, autoRefresh: DEFAULT_AUTO_REFRESH }
 }
 
 let toastId = 0

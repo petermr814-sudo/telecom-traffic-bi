@@ -40,11 +40,17 @@ export function ackAlert(id: string): void {
   acked.add(id)
   const target = alertList.value.find((a) => a.id === id)
   if (target) target.status = '已确认'
+  if (api.mode === 'api') {
+    api.ackAlert(id).catch(() => { /* ignore network hiccup, UI state already updated */ })
+  }
 }
 
 export function ackAllAlerts(): void {
   for (const a of alertList.value) {
     a.status = '已确认'
     acked.add(a.id)
+  }
+  if (api.mode === 'api') {
+    api.ackAllAlerts().catch(() => { /* ignore */ })
   }
 }

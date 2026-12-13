@@ -44,8 +44,14 @@ function render() {
   const payload = { ...plain, textStyle: { fontFamily: CHART_FONT, ...(plain.textStyle ?? {}) } }
   if (!payload.series) return
   // 加载过程由骨架屏呈现：首次渲染默认直接落定，避免图形展开形成大面积遮罩；
-  // 动效画廊（enterAnimation）与后续更新保留 option 自身的动画配置
-  if (!painted.value && !props.enterAnimation) payload.animation = false
+  // 后续 1 秒实时刷新时使用轻量补间动画，避免整图重复展开闪烁
+  if (!painted.value && !props.enterAnimation) {
+    payload.animation = false
+  } else if (painted.value) {
+    if ('animationType' in payload) delete (payload as any).animationType
+    payload.animationDuration = 220
+    payload.animationDurationUpdate = 240
+  }
   if (matchMedia('(prefers-reduced-motion: reduce)').matches) payload.animation = false
   if (props.replaceMerge.length) {
     chart.value.setOption(payload, { replaceMerge: props.replaceMerge, lazyUpdate: false })
