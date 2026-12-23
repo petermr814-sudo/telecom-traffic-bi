@@ -589,3 +589,46 @@ async def realtime_sse_stream():
             "X-Accel-Buffering": "no",
         },
     )
+
+
+@app.get("/api/v1/realtime/messages/stream")
+async def realtime_messages_stream(since: Optional[int] = None):
+    """全量 Kafka 消费消息 SSE 流：约每 120ms 推送一批「自上次以来」的全部真实消费消息。
+
+    - 不抽样、不做代表性截取，每条被消费的消息都会通过 seq 游标增量下发；
+    - 前端「流畅刷屏」与「每秒刷新」两种展示模式共用该流，仅渲染节奏不同。
+    """
+    async def event_gen():
+        if since is None or int(since) > kafka_mgr.msg_seq:
+            last_seq = kafka_mgr.msg_seq
+        else:
+            last_seq = int(since)
+        yield f"retry: 1000\n: connected seq={last_seq}\n\n"
+        idle = 0.0
+        while True:
+            next_seq, msgs = kafka_mgr.get_messages_since(last_seq)
+            if msgs:
+                last_seq = next_seq
+                idle = 0.0
+                frame = {
+                    "messages": msgs,
+                    "seq": last_seq,
+                    "serverTime": datetime.now(CN_TZ).isoformat(timespec="seconds"),
+                }
+                yield f"data: {json.dumps(frame, ensure_ascii=False)}\n\n"
+            else:
+                idle += 0.12
+                if idle >= 2.0:
+                    idle = 0.0
+                    yield ": keep-alive\n\n"
+            await asyncio.sleep(0.12)
+
+    return StreamingResponse(
+        event_gen(),
+        media_type="text/event-stream",
+        headers={
+            "Cache-Control": "no-cache",
+            "Connection": "keep-alive",
+            "X-Accel-Buffering": "no",
+        },
+    )

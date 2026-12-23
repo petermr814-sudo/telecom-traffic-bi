@@ -136,6 +136,9 @@ class KafkaStreamManager:
             2: {"id": 2, "owner": "worker-3", "rateMbps": 42.4, "lag": 0, "count": 0},
         }
         self.recent_messages: deque = deque(maxlen=40)
+        # 全量消息滑动缓冲：供 /api/v1/realtime/messages/stream 按 seq 增量推送每一条消费消息
+        self.msg_seq = 0
+        self.message_log: deque = deque(maxlen=4000)
         self.last_rebalance_note = "3 个真实消费者各持 1 个分区（Group: telescope-cg · 覆盖全网 7 大区）"
         self.rate_gbps = 11.42
         self.msg_counter_window = 0
@@ -345,7 +348,22 @@ class KafkaStreamManager:
                 "partition": partition,
                 "offset": offset,
             }
+            self.msg_seq += 1
+            msg["seq"] = self.msg_seq
+            self.message_log.append(msg)
             self.recent_messages.appendleft(msg)
+
+    def get_messages_since(self, seq: int, limit: int = 600) -> tuple:
+        """返回 seq 之后的全部消费消息（按到达顺序），用于 SSE 全量消息流。"""
+        with self.lock:
+            current_seq = self.msg_seq
+            if not self.message_log or seq >= current_seq:
+                return current_seq, []
+            out = [m for m in self.message_log if m.get("seq", 0) > seq]
+            if len(out) > limit:
+                out = out[:limit]
+            next_seq = out[-1]["seq"] if out else current_seq
+            return next_seq, [dict(m) for m in out]
 
     def get_speed_layer_state(self) -> Dict[str, Any]:
         """供 FastAPI 分析接口毫秒级读取 Kafka 实时增量并与 HBase 批处理基线融合。"""

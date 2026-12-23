@@ -54,6 +54,157 @@ const rebalanceNote = ref('3 个消费者各持 1 个分区')
 
 const capacity = 15
 
+type FeedMode = 'smooth' | 'second'
+const FEED_MODES: { key: FeedMode; label: string }[] = [
+  { key: 'smooth', label: '流畅刷屏' },
+  { key: 'second', label: '每秒刷新' }
+]
+const MAX_ROWS = 100
+const DRAIN_MS = 65
+const feedMode = ref<FeedMode>((() => {
+  try {
+    const saved = localStorage.getItem('telescope:feed-mode')
+    return saved === 'second' ? 'second' : 'smooth'
+  } catch {
+    return 'smooth'
+  }
+})())
+const feedTotal = ref(0)
+let msgSse: EventSource | null = null
+let msgRetry: number | null = null
+let lastSeq = 0
+let pending: Msg[] = []
+let drainTimer: number | null = null
+let flushTimer: number | null = null
+
+function trimFeed() {
+  if (msgs.value.length > MAX_ROWS) msgs.value.splice(MAX_ROWS)
+}
+
+function flushPending() {
+  if (!pending.length) return
+  const batch = pending.slice().reverse()
+  pending = []
+  msgs.value = [...batch, ...msgs.value]
+  trimFeed()
+}
+
+function stopDrain() {
+  if (drainTimer !== null) window.clearInterval(drainTimer)
+  drainTimer = null
+}
+
+function stopFlush() {
+  if (flushTimer !== null) window.clearInterval(flushTimer)
+  flushTimer = null
+}
+
+function ensureDrain() {
+  if (drainTimer !== null || feedMode.value !== 'smooth') return
+  drainTimer = window.setInterval(() => {
+    if (!playing.value || feedMode.value !== 'smooth' || !pending.length) return
+    const take = pending.length > 30 ? 2 : 1
+    const picked = pending.splice(0, take).reverse()
+    msgs.value = [...picked, ...msgs.value]
+    trimFeed()
+  }, DRAIN_MS)
+}
+
+function ensureFlush() {
+  if (flushTimer !== null || feedMode.value !== 'second') return
+  flushTimer = window.setInterval(() => {
+    if (!playing.value || feedMode.value !== 'second') return
+    flushPending()
+  }, 1000)
+}
+
+function startFeedTimers() {
+  stopDrain()
+  stopFlush()
+  if (!playing.value || api.mode !== 'api') return
+  if (feedMode.value === 'smooth') ensureDrain()
+  else ensureFlush()
+}
+
+function setFeedMode(mode: FeedMode) {
+  if (feedMode.value === mode) return
+  feedMode.value = mode
+  try {
+    localStorage.setItem('telescope:feed-mode', mode)
+  } catch {
+    /* ignore */
+  }
+  if (mode === 'second') flushPending()
+  startFeedTimers()
+  toast(
+    'info',
+    mode === 'smooth' ? '已切换为流畅刷屏' : '已切换为每秒刷新',
+    mode === 'smooth' ? '每条消息消费后逐条滑入，不再抽样' : '每秒集中刷新一次，展示这一秒内到达的全部消息'
+  )
+}
+
+function enqueueMsgs(list: any[]) {
+  if (!Array.isArray(list) || !list.length) return
+  for (const raw of list) {
+    pending.push({
+      id: ++msgId,
+      time: raw.time || now(),
+      cell: raw.cell || '',
+      action: raw.action || '',
+      bytes: Number(raw.bytes ?? 0),
+      partition: Number(raw.partition ?? 0)
+    })
+    feedTotal.value++
+  }
+  // 页面在后台被节流时积压过多，先整批入列（仍然全部展示，不丢弃），只裁剪 DOM 行数
+  if (pending.length > 240) {
+    const overflow = pending.splice(0, pending.length - 120).reverse()
+    msgs.value = [...overflow, ...msgs.value]
+    trimFeed()
+  }
+}
+
+function stopMsgSse() {
+  if (msgRetry !== null) {
+    window.clearTimeout(msgRetry)
+    msgRetry = null
+  }
+  if (msgSse) {
+    msgSse.close()
+    msgSse = null
+  }
+}
+
+function startMsgSse() {
+  stopMsgSse()
+  if (api.mode !== 'api' || !playing.value) return
+  const url = `${api.apiBase}/api/v1/realtime/messages/stream${lastSeq > 0 ? `?since=${lastSeq}` : ''}`
+  const es = new EventSource(url)
+  msgSse = es
+  es.onmessage = (ev) => {
+    if (!playing.value) return
+    try {
+      const frame = JSON.parse(ev.data)
+      if (typeof frame.seq === 'number') lastSeq = frame.seq
+      enqueueMsgs(frame.messages)
+    } catch {
+      /* ignore malformed frame */
+    }
+  }
+  es.onerror = () => {
+    if (msgSse === es) {
+      es.close()
+      msgSse = null
+    }
+    if (playing.value && api.mode === 'api' && msgRetry === null) {
+      msgRetry = window.setTimeout(() => {
+        msgRetry = null
+        if (playing.value) startMsgSse()
+      }, 1200)
+    }
+  }
+}
+
 function now(offset = 0) {
   const d = new Date(Date.now() - offset * 1000)
   return d.toLocaleTimeString('zh-CN', { hour12: false })
@@ -68,7 +219,9 @@ function seed() {
   }
   points.value = arr
   latest.value = arr[arr.length - 1].v
-  for (let i = 0; i < 7; i++) pushMsg(true)
+  if (api.mode !== 'api') {
+    for (let i = 0; i < 7; i++) pushMsg(true)
+  }
 }
 
 function pushMsg(silent = false) {
@@ -81,7 +234,7 @@ function pushMsg(silent = false) {
     partition: Math.floor(Math.random() * 3)
   }
   msgs.value.unshift(m)
-  if (msgs.value.length > 8) msgs.value.pop()
+  trimFeed()
   if (!silent) msgRate.value = Number((118 + Math.random() * 14).toFixed(1))
 }
 
@@ -107,12 +260,16 @@ function stopSse() {
     sse.close()
     sse = null
   }
+  stopMsgSse()
+  stopDrain()
+  stopFlush()
   sseConnected.value = false
 }
 
 function startSse() {
   stopSse()
   stopTimer()
+  lastSeq = 0
   const streamUrl = `${api.apiBase}/api/v1/realtime/stream`
   const es = new EventSource(streamUrl)
   sse = es
@@ -141,25 +298,18 @@ function startSse() {
         }))
       }
       if (d.rebalanceNote) rebalanceNote.value = d.rebalanceNote
-      if (d.message) {
-        msgs.value.unshift({
-          id: ++msgId,
-          time: d.message.time || clock.value,
-          cell: d.message.cell,
-          action: d.message.action,
-          bytes: Number(d.message.bytes),
-          partition: Number(d.message.partition)
-        })
-        if (msgs.value.length > 8) msgs.value.pop()
-      }
     } catch {
       /* ignore malformed frame */
     }
   }
   es.onerror = () => {
     sseConnected.value = false
-    if (!timer && playing.value) startTimer()
+    // API 模式下 EventSource 会自动重连；只有 Mock 演示模式才回退到随机模拟定时器
+    if (api.mode !== 'api' && !timer && playing.value) startTimer()
   }
+  // 消息流单独走全量消息 SSE（~120ms 一批，不抽样），与指标快照解耦
+  startMsgSse()
+  startFeedTimers()
 }
 
 function startTimer() {
@@ -177,9 +327,10 @@ function togglePlay() {
   if (playing.value) {
     if (api.mode === 'api' && !sse) startSse()
     else if (api.mode !== 'api') startTimer()
-    toast('info', '实时流已恢复', api.mode === 'api' ? '已恢复接收 Kafka SSE 实时消费流' : `每 ${intervalSec.value} 秒推送一批聚合指标`)
+    toast('info', '实时流已恢复', api.mode === 'api' ? '已恢复接收 Kafka SSE 实时消费流（含全量消息流）' : `每 ${intervalSec.value} 秒推送一批聚合指标`)
   } else {
     stopTimer()
+    stopSse()
     toast('info', '实时流已暂停', '图表保持最后一帧')
   }
 }
@@ -191,6 +342,8 @@ function setSpeed(s: number) {
 
 function clearFeed() {
   msgs.value = []
+  pending = []
+  feedTotal.value = 0
   toast('info', '消息流已清空', '新消息会继续追加')
 }
 
@@ -417,14 +570,25 @@ const totalMsg = computed(() => msgRate.value.toFixed(1))
 
     <div class="rt-section"><h3>消息与消费组</h3><span>排查数据处理情况</span></div>
     <div class="rt-bottom">
-      <Panel title="实时消息流" sub="Kafka 消费记录 · 最新在上" flush>
-        <div class="table-wrap">
+      <Panel title="实时消息流" :sub="`Kafka 全量消费记录 · 最新在上 · 已接收 ${feedTotal} 条`" flush>
+        <template #actions>
+          <div v-seg-mask class="seg feed-toggle">
+            <button
+              v-for="mode in FEED_MODES"
+              :key="mode.key"
+              class="seg__item"
+              :class="{ 'is-active': feedMode === mode.key }"
+              @click="setFeedMode(mode.key)"
+            >{{ mode.label }}</button>
+          </div>
+        </template>
+        <div class="table-wrap feed-scroll">
           <table class="table table--compact">
             <thead>
               <tr><th>时间</th><th>小区</th><th>业务</th><th class="num">流量</th><th class="num">分区</th></tr>
             </thead>
             <tbody>
-              <tr v-for="m in msgs" :key="m.id">
+              <tr v-for="m in msgs" :key="m.id" class="feed-row">
                 <td class="mono">{{ m.time }}</td>
                 <td>{{ m.cell }}</td>
                 <td><span class="chip">{{ m.action }}</span></td>
@@ -835,4 +999,20 @@ const totalMsg = computed(() => msgRate.value.toFixed(1))
 .p-lag { grid-column: 3; }
 .p-share { color: #bad6eb; font-size: 10px; text-align: right; }
 .p-id { color: #bad6eb; }
+
+.feed-toggle { flex-shrink: 0; }
+.feed-toggle :deep(.seg__item) { white-space: nowrap; font-size: 10.5px; padding: 5px 10px; }
+.feed-scroll { height: 430px; overflow-y: auto; }
+.feed-row { animation: feed-in 0.3s ease-out; }
+.feed-row td:first-child { color: #22d3ee; }
+@keyframes feed-in {
+  from { opacity: 0; transform: translateY(-7px); background: rgba(34, 211, 238, 0.16); }
+  to { opacity: 1; transform: translateY(0); background: transparent; }
+}
+@media (max-width: 760px) {
+  .feed-scroll { height: 340px; }
+}
+@media (prefers-reduced-motion: reduce) {
+  .feed-row { animation: none; }
+}
 </style>
