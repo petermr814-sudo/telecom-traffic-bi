@@ -7,6 +7,7 @@ import TickMeter from '@/components/TickMeter.vue'
 import { fmtBytes, fmtRate } from '@/lib/format'
 import { api } from '@/api/client'
 import { toast, ui } from '@/stores/ui'
+import { alertList, loadAlerts } from '@/stores/alerts'
 
 interface Msg {
   id: number
@@ -353,10 +354,11 @@ async function simulateScale() {
     try {
       await api.scaleRealtime(action)
       if (action === 'down') {
-        toast('warn', '已下线真实消费者 worker-3', 'Kafka GroupCoordinator 正在执行真实消费组 Rebalance')
+        toast('warn', '已下线真实消费者 worker-3', 'Kafka 消费组触发 Rebalance，已写入告警中心')
       } else {
-        toast('success', '已恢复真实消费者 worker-3', '正在重新加入 telescope-cg 消费组并平衡分区')
+        toast('success', '已恢复真实消费者 worker-3', '正在重新加入 telescope-cg 消费组，告警自动置为已处理')
       }
+      await loadAlerts(true)
       return
     } catch {
       /* fallback to local update if endpoint unavailable */
@@ -472,11 +474,12 @@ const chartOption = computed<import('echarts').EChartsOption>(() => ({
   ]
 }))
 
-const alerts = [
-  { level: '严重', text: '杭州西湖5G宏站 忙时利用率 96.2%', time: '2 分钟前' },
-  { level: '警告', text: '分区 1 消费滞后超过 120 条', time: '4 分钟前' },
-  { level: '提示', text: 'worker-2 心跳恢复，分区分配完成', time: '9 分钟前' }
-]
+// 实时告警直接读告警中心数据：缩容自动生成、恢复自动置为已处理、加入扩容清单手动写入
+const alerts = computed(() =>
+  [...alertList.value]
+    .sort((a, b) => (a.status === '待处理' ? 0 : 1) - (b.status === '待处理' ? 0 : 1))
+    .slice(0, 4)
+)
 
 onMounted(() => {
   seed()
@@ -556,13 +559,14 @@ const totalMsg = computed(() => msgRate.value.toFixed(1))
 
       <Panel title="实时告警" sub="最近 10 分钟">
         <ul class="rt-alerts">
-          <li v-for="(a, i) in alerts" :key="i">
+          <li v-for="a in alerts" :key="a.id">
             <span class="rt-level" :class="`is-${a.level}`">{{ a.level }}</span>
             <div>
-              <p>{{ a.text }}</p>
-              <span>{{ a.time }}</span>
+              <p>{{ a.message }}</p>
+              <span>{{ a.cellName }} · {{ a.time.slice(11) }} · {{ a.status }}</span>
             </div>
           </li>
+          <li v-if="!alerts.length" class="rt-empty">暂无告警</li>
         </ul>
         <button class="btn btn--sm rt-all" @click="openAlerts">打开告警中心</button>
       </Panel>

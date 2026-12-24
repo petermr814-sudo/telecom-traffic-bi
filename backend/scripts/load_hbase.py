@@ -337,32 +337,9 @@ def main():
     put_rows("telco:province", prov_hbase_rows)
 
     # ---- 3.5 telco:alerts ----
-    hot = sorted(merged_cells, key=lambda c: -c["utilization"]["today"])[:14]
-    levels = ["严重", "警告", "提示"]
-    msgs = [
-        "忙时利用率超过 90%，出现排队",
-        "忙时利用率超过 85%，需关注",
-        "小区流量环比增长超过 30%",
-        "上行速率低于门限",
-        "基站负载接近容量上限",
-    ]
-    alert_rows = []
-    for i, c in enumerate(hot):
-        aid = f"AL{i + 1:04d}"
-        a_obj = {
-            "id": aid,
-            "time": f"2026-11-08 {20 - i // 4:02d}:{(58 - i * 3) % 60:02d}",
-            "level": levels[i % 3],
-            "region": c["region"],
-            "cellId": c["id"],
-            "cellName": c["name"],
-            "metric": "忙时利用率",
-            "value": f"{c['utilization']['today']:.1f}%",
-            "message": msgs[i % len(msgs)],
-            "status": "待处理" if i < 9 else "已确认",
-        }
-        alert_rows.append((aid, {"status": a_obj["status"], "level": a_obj["level"], "cellId": c["id"], "json": json.dumps(a_obj, ensure_ascii=False)}))
-    put_rows("telco:alerts", alert_rows)
+    # 告警改为运行期动态生成：缩容由 /api/v1/realtime/scale 自动写入，扩容清单由
+    # /api/v1/alerts/expand 写入，装载阶段不再预置静态告警。
+    put_rows("telco:alerts", [])
 
     # ---- 3.6 telco:jobs ----
     real_stats = {}

@@ -94,11 +94,82 @@ def _fetch_provinces(range_key: str) -> List[Dict[str, Any]]:
     return result
 
 
+ALERT_PENDING = "待处理"
+ALERT_DONE = "已处理"
+
+
 def _fetch_alerts() -> List[Dict[str, Any]]:
     rows = store.scan_table("telco:alerts")
     result = [json.loads(cols["json"]) for _, cols in rows if "json" in cols]
-    result.sort(key=lambda x: x["id"])
+    result.sort(key=lambda x: (x.get("time", ""), x.get("id", "")), reverse=True)
     return result
+
+
+def _next_alert_id(prefix: str) -> str:
+    used = []
+    for rk, _ in store.scan_table("telco:alerts"):
+        if rk.startswith(prefix) and rk[len(prefix):].isdigit():
+            used.append(int(rk[len(prefix):]))
+    return f"{prefix}{(max(used) + 1 if used else 1):04d}"
+
+
+def _save_alert(alert: Dict[str, Any]) -> None:
+    store.put_row(
+        "telco:alerts",
+        alert["id"],
+        {
+            "status": alert["status"],
+            "level": alert["level"],
+            "cellId": alert.get("cellId", ""),
+            "json": json.dumps(alert, ensure_ascii=False),
+        },
+    )
+    cache.invalidate("alerts")
+
+
+def _sync_scale_alert(action: str) -> None:
+    """缩容时写入一条告警；恢复 3 消费者时自动把未处理的缩容告警置为已处理。"""
+    try:
+        alerts = _fetch_alerts()
+        if action == "down":
+            if any(a["id"].startswith("SC") and a.get("status") == ALERT_PENDING for a in alerts):
+                return
+            alert = {
+                "id": _next_alert_id("SC"),
+                "time": datetime.now(CN_TZ).strftime("%Y-%m-%d %H:%M"),
+                "level": "警告",
+                "region": "实时链路",
+                "cellId": "",
+                "cellName": "Kafka 消费组 telescope-cg",
+                "metric": "在线消费者",
+                "value": "2 / 3",
+                "message": "消费组缩容：worker-3 下线触发 Rebalance，分区 P2 由 worker-1 接管",
+                "status": ALERT_PENDING,
+                "source": "scale",
+            }
+            _save_alert(alert)
+        elif action == "up":
+            changed = False
+            for a in alerts:
+                if a["id"].startswith("SC") and a.get("status") == ALERT_PENDING:
+                    a["status"] = ALERT_DONE
+                    _save_alert(a)
+                    changed = True
+            if changed:
+                cache.invalidate("alerts")
+    except Exception:
+        pass
+
+
+def _resolve_pending_scale_alerts() -> None:
+    """服务启动时消费组固定为 3 消费者，把残留的未处理缩容告警自动置为已处理。"""
+    try:
+        for a in _fetch_alerts():
+            if a["id"].startswith("SC") and a.get("status") == ALERT_PENDING:
+                a["status"] = ALERT_DONE
+                _save_alert(a)
+    except Exception:
+        pass
 
 
 def _fetch_jobs() -> List[Dict[str, Any]]:
@@ -135,6 +206,7 @@ async def lifespan(_app: FastAPI):
     except Exception:
         cells = []
     kafka_mgr.start(cells_catalog=cells)
+    _resolve_pending_scale_alerts()
     stop_evt = threading.Event()
     t_ckpt = threading.Thread(target=_hbase_checkpoint_loop, args=(stop_evt,), daemon=True)
     t_ckpt.start()
@@ -165,16 +237,7 @@ def _load_base_provinces(range_key: str) -> List[Dict[str, Any]]:
 
 
 def _load_alerts() -> List[Dict[str, Any]]:
-    raw = cache.get_or_load("alerts", _fetch_alerts)
-    now_cn = datetime.now(CN_TZ)
-    today_str = now_cn.strftime("%Y-%m-%d")
-    out: List[Dict[str, Any]] = []
-    for idx, a in enumerate(raw):
-        item = copy.deepcopy(a)
-        ts = now_cn - timedelta(minutes=2 + idx * 7)
-        item["time"] = f"{today_str} {ts.strftime('%H:%M')}"
-        out.append(item)
-    return out
+    return cache.get_or_load("alerts", _fetch_alerts)
 
 
 def _load_jobs() -> List[Dict[str, Any]]:
@@ -411,13 +474,22 @@ def get_heatmap(region: str = Query("all")):
     sp = kafka_mgr.get_speed_layer_state()
     h_delta = sp["hourlyBytes"].get(region, [0.0] * 24)
     phase = sp["phase"]
-    cur_h = datetime.now(CN_TZ).hour
+    now_cn = datetime.now(CN_TZ)
+    cur_h = now_cn.hour
+    # 当前小时已过比例：整点为 0，随真实时间线性累加到 1
+    cur_ratio = (now_cn.minute * 60 + now_cn.second) / 3600.0
 
     pts = []
     for h, di, val in base_pts:
-        if di == 6:  # 最新一天叠加 Kafka 实时小时流增量
+        if di == 6:  # 最新一天=今天：只累计到当前时刻，尚未到来的小时恒为 0
+            if h > cur_h:
+                pts.append([h, di, 0])
+                continue
             amp = 0.008 if h in (cur_h, 20) else 0.0025
             wave = 1.0 + math.sin(phase * 0.6 + h * 0.45) * amp
+            if h == cur_h:
+                # 当前小时按已过分钟折算，刚进入整点接近 0，随分钟增长到小时基线
+                wave *= cur_ratio
             pts.append([h, di, max(0, int(val * wave) + int(h_delta[h]))])
         else:
             pts.append([h, di, val])
@@ -460,18 +532,50 @@ def get_alerts():
     return ok(_load_alerts())
 
 
+class ExpandAlertReq(BaseModel):
+    cellId: str
+    cellName: str
+    region: str = "all"
+    util: float = 0.0
+    carriers: int = 0
+
+
+@app.post("/api/v1/alerts/expand")
+def create_expand_alert(req: ExpandAlertReq):
+    """小区详情「加入扩容清单」：在告警中心生成一条待处理告警（同一小区未处理时复用）。"""
+    alerts = _fetch_alerts()
+    for a in alerts:
+        if a["id"].startswith("EX") and a.get("status") == ALERT_PENDING and a.get("cellId") == req.cellId:
+            return ok(a)
+    util = max(0.0, min(100.0, float(req.util)))
+    if req.carriers >= 1:
+        plan = f"建议扩容 {req.carriers} 个载波"
+    else:
+        plan = "纳入扩容评估"
+    alert = {
+        "id": _next_alert_id("EX"),
+        "time": datetime.now(CN_TZ).strftime("%Y-%m-%d %H:%M"),
+        "level": "提示",
+        "region": req.region or "all",
+        "cellId": req.cellId,
+        "cellName": req.cellName,
+        "metric": "忙时利用率",
+        "value": f"{util:.1f}%",
+        "message": f"已加入扩容清单：{plan}，请安排扩容实施",
+        "status": ALERT_PENDING,
+        "source": "expand",
+    }
+    _save_alert(alert)
+    return ok(alert)
+
+
 @app.post("/api/v1/alerts/{alert_id}/ack")
 def ack_alert(alert_id: str):
     a = store.get_json("telco:alerts", alert_id)
     if not a:
         raise HTTPException(status_code=404, detail=f"告警 {alert_id} 不存在")
-    a["status"] = "已确认"
-    store.put_row(
-        "telco:alerts",
-        alert_id,
-        {"status": "已确认", "level": a["level"], "cellId": a["cellId"], "json": json.dumps(a, ensure_ascii=False)},
-    )
-    cache.invalidate("alerts")
+    a["status"] = ALERT_DONE
+    _save_alert(a)
     return ok(a)
 
 
@@ -480,13 +584,9 @@ def ack_all_alerts():
     alerts = _fetch_alerts()
     updated = 0
     for a in alerts:
-        if a["status"] != "已确认":
-            a["status"] = "已确认"
-            store.put_row(
-                "telco:alerts",
-                a["id"],
-                {"status": "已确认", "level": a["level"], "cellId": a["cellId"], "json": json.dumps(a, ensure_ascii=False)},
-            )
+        if a.get("status") != ALERT_DONE:
+            a["status"] = ALERT_DONE
+            _save_alert(a)
             updated += 1
     cache.invalidate("alerts")
     return ok({"updated": updated})
@@ -564,6 +664,7 @@ class ScaleReq(BaseModel):
 def scale_kafka_consumers(req: ScaleReq):
     res = kafka_mgr.scale(req.action)
     cache.invalidate("pipeline")
+    _sync_scale_alert(res.get("action", req.action))
     return ok(res)
 
 

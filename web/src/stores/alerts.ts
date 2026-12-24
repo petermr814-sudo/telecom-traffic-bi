@@ -7,14 +7,13 @@ export const alertList = ref<Alert[]>([])
 export const alertsLoading = ref(false)
 export const alertsError = ref('')
 
-const acked = new Set<string>()
 let loaded = false
 
 export const pendingAlerts = computed(() => alertList.value.filter((a) => a.status === '待处理').length)
 export const alertTotal = computed(() => alertList.value.length)
 
-function applyAcks(list: Alert[]): Alert[] {
-  return list.map((a) => ({ ...a, status: acked.has(a.id) ? '已确认' : a.status }))
+function upsertAlert(a: Alert): void {
+  alertList.value = [a, ...alertList.value.filter((x) => x.id !== a.id)]
 }
 
 export async function loadAlerts(force = false): Promise<void> {
@@ -22,7 +21,7 @@ export async function loadAlerts(force = false): Promise<void> {
   alertsLoading.value = true
   alertsError.value = ''
   try {
-    alertList.value = applyAcks(await api.alerts())
+    alertList.value = await api.alerts()
     loaded = true
   } catch (e) {
     alertsError.value = (e as Error).message
@@ -32,25 +31,56 @@ export async function loadAlerts(force = false): Promise<void> {
 }
 
 export function syncAlerts(list: Alert[]): void {
-  alertList.value = applyAcks(list)
+  alertList.value = list
   loaded = true
 }
 
 export function ackAlert(id: string): void {
-  acked.add(id)
   const target = alertList.value.find((a) => a.id === id)
-  if (target) target.status = '已确认'
+  if (target) target.status = '已处理'
   if (api.mode === 'api') {
     api.ackAlert(id).catch(() => { /* ignore network hiccup, UI state already updated */ })
   }
 }
 
 export function ackAllAlerts(): void {
-  for (const a of alertList.value) {
-    a.status = '已确认'
-    acked.add(a.id)
-  }
+  for (const a of alertList.value) a.status = '已处理'
   if (api.mode === 'api') {
     api.ackAllAlerts().catch(() => { /* ignore */ })
   }
+}
+
+/** 小区详情「加入扩容清单」：写入告警中心一条待处理告警（同一小区未处理时不重复添加）。 */
+export async function addExpandAlert(payload: {
+  cellId: string
+  cellName: string
+  region: string
+  util: number
+  carriers: number
+}): Promise<void> {
+  if (api.mode === 'api') {
+    const created = await api.expandAlert(payload)
+    if (created) upsertAlert(created)
+    loaded = true
+    return
+  }
+  const dup = alertList.value.find((a) => a.source === 'expand' && a.status === '待处理' && a.cellId === payload.cellId)
+  if (dup) return
+  const d = new Date()
+  const pad = (n: number) => String(n).padStart(2, '0')
+  const plan = payload.carriers >= 1 ? `建议扩容 ${payload.carriers} 个载波` : '纳入扩容评估'
+  upsertAlert({
+    id: `EX${String(alertList.value.length + 1).padStart(4, '0')}`,
+    time: `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())} ${pad(d.getHours())}:${pad(d.getMinutes())}`,
+    level: '提示',
+    region: payload.region,
+    cellId: payload.cellId,
+    cellName: payload.cellName,
+    metric: '忙时利用率',
+    value: `${payload.util.toFixed(1)}%`,
+    message: `已加入扩容清单：${plan}，请安排扩容实施`,
+    status: '待处理',
+    source: 'expand'
+  })
+  loaded = true
 }

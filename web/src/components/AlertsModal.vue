@@ -13,7 +13,7 @@ const router = useRouter()
 const alerts = computed(() => alertList.value)
 const loading = alertsLoading
 const error = alertsError
-const tab = ref<'全部' | '待处理' | '已确认'>('全部')
+const tab = ref<'全部' | '待处理' | '已处理'>('全部')
 
 const filtered = computed(() =>
   alerts.value.filter((a) => tab.value === '全部' || a.status === tab.value)
@@ -22,7 +22,7 @@ const filtered = computed(() =>
 const counts = computed(() => ({
   全部: alerts.value.length,
   待处理: alerts.value.filter((a) => a.status === '待处理').length,
-  已确认: alerts.value.filter((a) => a.status === '已确认').length
+  已处理: alerts.value.filter((a) => a.status === '已处理').length
 }))
 
 function load() {
@@ -32,18 +32,18 @@ function load() {
 watch(
   () => ui.alertsOpen,
   (open) => {
-    if (open) loadAlerts()
+    if (open) loadAlerts(true)
   }
 )
 
 function ack(a: Alert) {
   ackAlert(a.id)
-  toast('success', '告警已确认', `${a.cellName} · ${a.metric}`)
+  toast('success', '已标记为已处理', `${a.cellName} · ${a.metric}`)
 }
 
 function ackAll() {
   ackAllAlerts()
-  toast('success', '已全部确认', '铃铛角标已同步为 0')
+  toast('success', '已全部处理', '待处理告警已清零')
 }
 
 function gotoCell(a: Alert) {
@@ -53,11 +53,11 @@ function gotoCell(a: Alert) {
 </script>
 
 <template>
-  <Modal :open="ui.alertsOpen" title="告警中心" sub="按忙时利用率与流量异常实时聚合" width="560px" height="min(82vh, 820px)" @close="ui.alertsOpen = false">
+  <Modal :open="ui.alertsOpen" title="告警中心" sub="缩容自动告警 · 扩容清单手动加入" width="560px" height="min(82vh, 820px)" @close="ui.alertsOpen = false">
     <div class="toolbar">
       <div v-seg-mask class="seg">
         <button
-          v-for="t in ['全部', '待处理', '已确认'] as const"
+          v-for="t in ['全部', '待处理', '已处理'] as const"
           :key="t"
           class="seg__item"
           :class="{ 'is-active': tab === t }"
@@ -83,19 +83,23 @@ function gotoCell(a: Alert) {
         <div class="alert-top">
           <span class="level">{{ a.level }}</span>
           <span class="time num">{{ a.time }}</span>
-          <span class="status" :class="{ 'is-done': a.status === '已确认' }">{{ a.status }}</span>
+          <span class="status" :class="{ 'is-done': a.status === '已处理' }">{{ a.status }}</span>
         </div>
         <p class="msg">{{ a.message }}</p>
         <div class="alert-meta">
-          <button class="cell-link" @click="gotoCell(a)">
+          <button v-if="a.cellId" class="cell-link" @click="gotoCell(a)">
             <Icon name="tower" :size="12" />
             {{ a.cellName }}
           </button>
+          <span v-else class="cell-plain">
+            <Icon name="layers" :size="12" />
+            {{ a.cellName }}
+          </span>
           <span class="metric">{{ a.metric }} <strong class="num">{{ a.value }}</strong></span>
         </div>
         <div class="alert-foot">
           <span class="mono">{{ a.id }} · {{ a.region }}</span>
-          <button v-if="a.status === '待处理'" class="btn btn--sm" @click="ack(a)">确认</button>
+          <button v-if="a.status === '待处理'" class="btn btn--sm" @click="ack(a)">标记已处理</button>
           <span v-else class="done"><Icon name="check" :size="12" />已处理</span>
         </div>
       </article>
@@ -108,7 +112,7 @@ function gotoCell(a: Alert) {
     <template #footer>
       <button class="btn" @click="ui.alertsOpen = false">关闭</button>
       <button class="btn btn--primary" :disabled="!counts['待处理']" @click="ackAll">
-        全部确认（{{ counts['待处理'] }}）
+        全部处理（{{ counts['待处理'] }}）
       </button>
     </template>
   </Modal>
@@ -221,6 +225,14 @@ function gotoCell(a: Alert) {
 
 .cell-link:hover {
   text-decoration: underline;
+}
+
+.cell-plain {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  color: var(--text-2);
+  font-size: 11.5px;
 }
 
 .metric strong {

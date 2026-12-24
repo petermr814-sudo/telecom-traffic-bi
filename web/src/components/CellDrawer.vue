@@ -9,6 +9,7 @@ import TickGauge from './TickGauge.vue'
 import { axisLabel, C } from '@/lib/chart'
 import { fmtBytes, fmtInt, fmtRate } from '@/lib/format'
 import { toast, ui } from '@/stores/ui'
+import { addExpandAlert } from '@/stores/alerts'
 
 const open = computed(() => Boolean(ui.cellDetail))
 const cell = computed(() => ui.cellDetail)
@@ -60,9 +61,16 @@ const trendOption = computed<EChartsOption>(() => ({
   ]
 }))
 
-function addToPlan() {
-  if (!cell.value) return
-  toast('success', '已加入扩容清单', `${cell.value.name} · 建议扩容 ${Math.ceil(cell.value.headroomMbps > 0 ? 0 : 1)} 个载波`)
+async function addToPlan() {
+  const c = cell.value
+  if (!c) return
+  const carriers = c.headroomMbps > 0 ? 0 : 1
+  try {
+    await addExpandAlert({ cellId: c.id, cellName: c.name, region: c.region, util: c.util, carriers })
+    toast('success', '已加入扩容清单', `${c.name} · 已同步到告警中心`)
+  } catch (e) {
+    toast('error', '加入扩容清单失败', (e as Error).message)
+  }
   ui.cellDetail = null
 }
 

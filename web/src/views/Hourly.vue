@@ -51,7 +51,9 @@ const daily = computed(() => dates.value.map((date, index) => {
   for (const [hour, day, value] of heat.data.value ?? []) if (day === index) values[hour] = value
   const total = values.reduce((sum, value) => sum + value, 0)
   const peak = Math.max(0, ...values)
-  return { index, date, values, total, peak, peakIndex: values.indexOf(peak), average: total / 24 }
+  // 最新一行=今天：尚未到来的小时为 0，日均按已过小时数（含当前小时）计算
+  const elapsedHours = index === dates.value.length - 1 ? Math.max(1, dayjs().hour() + 1) : 24
+  return { index, date, values, total, peak, peakIndex: values.indexOf(peak), average: total / elapsedHours }
 }))
 const dayButtons = computed(() => [...daily.value].reverse())
 const selected = computed(() => selectedDay.value === null ? null : daily.value[selectedDay.value])

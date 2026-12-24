@@ -67,6 +67,8 @@ export const api = {
   alerts: () => request<Alert[]>('/api/v1/alerts', {}, () => mock.alerts()),
   ackAlert: (id: string) => post<Alert>(`/api/v1/alerts/${encodeURIComponent(id)}/ack`),
   ackAllAlerts: () => post<{ updated: number }>('/api/v1/alerts/ack-all'),
+  expandAlert: (payload: { cellId: string; cellName: string; region: string; util: number; carriers: number }) =>
+    post<Alert>('/api/v1/alerts/expand', payload),
   jobs: () => request<Job[]>('/api/v1/jobs', {}, () => mock.jobs()),
   runJob: (id: string) => post<Job>(`/api/v1/jobs/${encodeURIComponent(id)}/run`),
   pipeline: () => request<Pipeline>('/api/v1/pipeline', {}, () => mock.pipeline()),

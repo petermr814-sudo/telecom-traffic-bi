@@ -16,13 +16,14 @@ export interface Alert {
   id: string
   time: string
   level: '严重' | '警告' | '提示'
-  region: RegionKey
+  region: string
   cellId: string
   cellName: string
   metric: string
   value: string
   message: string
-  status: '待处理' | '已确认'
+  status: '待处理' | '已处理'
+  source?: 'scale' | 'expand'
 }
 
 export interface Cell {
